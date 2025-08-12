@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>FLX6 Visualizer</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- Top toolbar -->
+  <div id="ui">
+    <div class="left">
+      <button id="fit" title="Fit SVG inside window">Fit</button>
+      <button id="fill" title="Fill the frame (good for OBS)">Fill</button>
+      <button id="toggleBG" title="Toggle transparent background">Toggle BG</button>
+    </div>
+    <div class="right" style="display:flex;gap:10px;align-items:center;">
+      <span id="wsStatus">WS: ⏳</span>
+      <span id="midiStatus">MIDI: ⏳</span>
+      <!-- Recorder controls -->
+      <button id="recStart" title="Start recording incoming MIDI">Rec</button>
+      <button id="recStop"  title="Stop recording">Stop</button>
+      <button id="recPlay"  title="Play last recording">Play</button>
+      <button id="recSave"  title="Download as JSON">Save</button>
+      <label style="display:inline-flex;align-items:center;gap:6px;">
+        Load
+        <input id="recLoad" type="file" accept="application/json" style="width:150px;" />
+      </label>
+    </div>
+  </div>
+
+  <!-- Stage for the SVG board -->
+  <section id="boardHost" aria-label="Controller visual"></section>
+
+  <!-- App wiring -->
+  <script type="module">
+    import { initBoard, consumeInfo as boardConsume } from '/src/board.js';
+    import { connectWS }               from '/src/ws.js';
+    import { initWebMIDI }             from '/src/midi.js';
+    import { recorder as FLXRec }      from '/src/recorder.js';
+
+    // --- 1) Load the SVG + mappings
+    await initBoard({ hostId: 'boardHost' });
+
+    // --- 2) Expose a single entrypoint that the recorder can wrap
+    window.consumeInfo = (info) => boardConsume(info);
+
+    // --- 3) Install the recorder *before* wiring WS/WebMIDI,
+    //         so early events are captured immediately.
+    FLXRec.install();
+
+    // --- 4) Status helpers
+    const wsStatusEl   = document.getElementById('wsStatus');
+    const midiStatusEl = document.getElementById('midiStatus');
+    const setWSStatus   = (s) => { if (wsStatusEl)   wsStatusEl.textContent   = 'WS: '   + s; };
+    const setMIDIStatus = (s) => { if (midiStatusEl) midiStatusEl.textContent = 'MIDI: ' + s; };
+    const legacyStatus  = document.getElementById('status'); // for old layouts, if present
+    const mirrorLegacy  = () => { if (legacyStatus && wsStatusEl) legacyStatus.textContent = wsStatusEl.textContent; };
+
+    // --- 5) WebSocket bridge (Node side)
+    // Use ?ws=ws://host:port to override (default ws://<host>:8787)
+    const qs    = new URLSearchParams(location.search);
+    const host  = location.hostname || 'localhost';
+    const wsURL = qs.get('ws') || `ws://${host}:` + (qs.get('wsport') || '8787');
+
+    connectWS(
+      wsURL,
+      (info) => window.consumeInfo(info),   // route through global so recorder sees it
+      (st)   => { setWSStatus(st); mirrorLegacy(); }
+    );
+
+    // --- 6) WebMIDI (browser side)
+    initWebMIDI(
+      (info) => window.consumeInfo(info),   // route through global so recorder sees it
+      (st)   => setMIDIStatus(st)
+    );
+
+    // --- 7) Recorder UI
+    const $ = (id) => document.getElementById(id);
+    $('recStart')?.addEventListener('click', () => FLXRec.start());
+    $('recStop') ?.addEventListener('click', () => FLXRec.stop());
+    $('recPlay') ?.addEventListener('click', () => FLXRec.play({ speed: 1.0, loop: false }));
+    $('recSave') ?.addEventListener('click', () => FLXRec.download('take.json'));
+    $('recLoad') ?.addEventListener('change', async (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const text = await file.text();
+      await FLXRec.loadFromText(text);
+      // Optional: auto-play after loading
+      // FLXRec.play({ speed: 1.0, loop: false });
+    });
+
+    // --- 8) View controls
+    const stage = document.getElementById('boardHost');
+    document.getElementById('fit')     ?.addEventListener('click',  () => stage.classList.remove('fill'));
+    document.getElementById('fill')    ?.addEventListener('click',  () => stage.classList.add('fill'));
+    document.getElementById('toggleBG')?.addEventListener('click',  () => document.body.classList.toggle('transparent'));
+
+    // Optional: quick debug in console
+    // window.FlashAll = () => FLXTest?.smokeFlashAll?.({ delay: 50 });
+  </script>
+</body>
+</html>
